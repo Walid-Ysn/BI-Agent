@@ -1,56 +1,84 @@
-# Text-to-SQL MVP — Ollama
+# Assistant BI conversationnel — Text-to-SQL
 
-Prototype local pour tester une boucle question en français → SQL PostgreSQL → validation en lecture seule → résultat, avec une interface graphique Streamlit. Le mode Docker utilise `qwen3.8:27b` ; le démarrage local sous Windows utilise `qwen2.5:3b`.
+Prototype local qui transforme une question en français ou en anglais en requête SQL, vérifie cette requête, puis affiche les résultats dans une interface Streamlit.
 
-> **Données :** le mode Docker initialise PostgreSQL avec six lignes synthétiques `DEMO-*`. Le mode local sans Docker peut utiliser les CSV Olist présents dans `data/` pour construire un datamart SQLite local.
+L’application comprend une API FastAPI, un modèle Ollama local et une base de données. Elle propose deux modes :
+
+| Mode | Base de données | Modèle Ollama | Données |
+|---|---|---|---|
+| Local sous Windows | SQLite | `qwen2.5:3b` | Datamart construit à partir des fichiers CSV Olist |
+| Docker Compose | PostgreSQL | `qwen3.8:27b` | Six lignes de démonstration synthétiques `DEMO-*` |
 
 ## Prérequis
 
-- Pour Docker : Docker Desktop avec Docker Compose v2.
-- Pour le mode local sans Docker : Python 3.11+ et Ollama installés ; PostgreSQL n’est pas requis.
-- Pour Docker : le modèle `qwen3.8:27b` doit être téléchargé dans le service Ollama. La variante standard fait environ **18 Go** ; il faut aussi de la mémoire supplémentaire pour l’inférence et le contexte. La consommation exacte dépend du matériel, de la quantification et de la longueur de contexte. Le MVP fixe `OLLAMA_NUM_CTX=8192` pour éviter d’allouer par défaut une très grande fenêtre de contexte.
-- Pour le mode local sous Windows : Ollama doit être installé et `qwen2.5:3b` téléchargé dans le service Ollama de l’hôte.
+### Pour le mode local sous Windows
 
-La taille du modèle Docker peut rendre l’exécution lente ou impossible sur une machine disposant de peu de mémoire. Le modèle local `qwen2.5:3b` est plus léger.
+- Windows et PowerShell.
+- Python 3.12 ou plus récent.
+- Ollama installé et en cours d’exécution.
+- Le modèle Ollama `qwen2.5:3b`.
+- Les sept fichiers CSV Olist décrits à l’étape 3 ci-dessous. Ils ne sont pas inclus dans ce dépôt.
 
-## Démarrage avec Docker
+PostgreSQL et Docker ne sont pas nécessaires pour ce mode.
 
-Depuis la racine du projet :
+### Pour Docker Compose
 
-```bash
-docker compose up -d --build
-docker compose exec ollama ollama pull qwen3.8:27b
+- Docker Desktop avec Docker Compose v2.
+- Une connexion Internet pour construire les images et télécharger le modèle.
+- Le modèle `qwen3.8:27b`, téléchargé dans le conteneur Ollama.
+
+Le modèle Docker est volumineux (environ 18 Go pour la variante standard) et nécessite de la mémoire supplémentaire pour l’inférence. La consommation dépend de la machine, de la quantification et du contexte utilisé. Sur une machine aux ressources limitées, privilégiez le mode local avec `qwen2.5:3b`.
+
+## Démarrage local sous Windows
+
+Les étapes suivantes utilisent PowerShell. Ouvrez deux fenêtres PowerShell dans le dossier du projet : une pour l’API et une pour l’interface.
+
+### 1. Installer les dépendances Python
+
+Si l’environnement `.venv` n’existe pas encore :
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Le téléchargement peut prendre du temps. L’interface graphique est disponible dans le navigateur à l’adresse **http://localhost:8501**. L’API est sur `http://localhost:8000`, et sa documentation interactive sur `http://localhost:8000/docs`.
+### 2. Préparer Ollama
 
-Tester directement l’API :
-
-```bash
-curl -X POST http://localhost:8000/api/ask \
-  -H 'Content-Type: application/json' \
-  -d '{"question":"Quel est le chiffre d’affaires des articles par catégorie ?"}'
-```
-
-## Démarrage sans Docker sous Windows
-
-Dans PowerShell, placez-vous à la racine du projet. Les dépendances sont disponibles dans `.venv`. Téléchargez le modèle utilisé pour le mode local, puis vérifiez qu’il est installé :
+Assurez-vous que l’application Ollama fonctionne, puis téléchargez le modèle :
 
 ```powershell
 ollama pull qwen2.5:3b
 ollama list
-$env:OLLAMA_MODEL = "qwen2.5:3b"
 ```
 
-`qwen2.5:3b` doit apparaître dans la liste des modèles installés.
+Vérifiez que `qwen2.5:3b` apparaît dans la liste.
 
-Vérifiez que les CSV sont présents dans `data/`, puis construisez le datamart local. Cette commande lit les CSV et crée `data/olist_mart.sqlite3` sans modifier les fichiers sources :
+### 3. Préparer les données locales
+
+Placez les sept fichiers CSV suivants dans le dossier `data/` à la racine du projet :
+
+```text
+olist_customers_dataset.csv
+olist_orders_dataset.csv
+olist_order_items_dataset.csv
+olist_order_reviews_dataset.csv
+olist_products_dataset.csv
+olist_sellers_dataset.csv
+product_category_name_translation.csv
+```
+
+Ces fichiers Olist ne sont pas fournis dans le dépôt. Une fois les fichiers obtenus et placés dans `data/`, créez le datamart SQLite :
 
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.import_olist
 ```
 
-Dans un terminal, démarrez l’API en mode SQLite local sur le port 8002 :
+Le script crée `data/olist_mart.sqlite3`. Il affiche une erreur explicite si un fichier requis est manquant.
+
+### 4. Démarrer l’API
+
+Dans la première fenêtre PowerShell :
 
 ```powershell
 $env:DATABASE_URL = "sqlite://"
@@ -61,54 +89,99 @@ $env:OLLAMA_NUM_CTX = "4096"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8002
 ```
 
-Dans un autre terminal, démarrez l’interface Streamlit :
+Laissez cette fenêtre ouverte. L’API est disponible à `http://localhost:8002`.
+
+### 5. Démarrer l’interface
+
+Dans la deuxième fenêtre PowerShell, toujours à la racine du projet :
 
 ```powershell
 $env:API_URL = "http://localhost:8002"
 .\.venv\Scripts\python.exe -m streamlit run streamlit_app.py --server.port 8501
 ```
 
-Ouvrez ensuite `http://localhost:8501` dans le navigateur. Vérifiez l’API avec `http://localhost:8002/health`.
+Ouvrez l’interface à l’adresse **http://localhost:8501**. La documentation interactive de l’API est disponible à **http://localhost:8002/docs**.
 
-## Tests
+## Démarrage avec Docker Compose
 
-Sous Windows PowerShell :
+Depuis la racine du projet, démarrez d’abord PostgreSQL et Ollama :
+
+```powershell
+docker compose up -d db ollama
+```
+
+Téléchargez ensuite le modèle dans le service Ollama. Le modèle peut nécessiter un téléchargement long et plusieurs gigaoctets d’espace disque :
+
+```powershell
+docker compose exec ollama ollama pull qwen3.8:27b
+```
+
+Une fois le téléchargement terminé, construisez et démarrez l’application :
+
+```powershell
+docker compose up -d --build
+docker compose ps
+```
+
+L’interface Streamlit est à **http://localhost:8501**. L’API est à **http://localhost:8000** et sa documentation interactive à **http://localhost:8000/docs**.
+
+Pour arrêter les services sans supprimer les données persistantes :
+
+```powershell
+docker compose down
+```
+
+## Vérifier l’application et envoyer une question
+
+En mode local, vérifiez l’API dans un navigateur à `http://localhost:8002/health`. Avec Docker, utilisez `http://localhost:8000/health`.
+
+Pour envoyer une question en mode local depuis PowerShell :
+
+```powershell
+Invoke-RestMethod `
+  -Uri "http://localhost:8002/api/ask" `
+  -Method Post `
+  -ContentType "application/json" `
+  -Body (@{ question = "Quel est le chiffre d’affaires par catégorie ?" } | ConvertTo-Json)
+```
+
+Pour Docker, remplacez le port `8002` par `8000`. En cas de succès, la réponse fournit le SQL utilisé, les colonnes, les lignes, les hypothèses et la durée. Une question ambiguë ou une incohérence entre l’indicateur demandé et le SQL produit renvoie une demande de précision.
+
+## Exécuter les tests
+
+Depuis la racine du dépôt, sous Windows PowerShell :
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Sous Linux/macOS :
+La suite complète a été exécutée avec succès : **43 tests passés**. Des avertissements de dépréciation liés à `pytest-asyncio` peuvent s’afficher ; ils n’ont pas empêché les tests de réussir.
 
-```bash
-python -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
-pytest -q
-```
+## Fonctionnalités principales
 
-## API
+- Génération de requêtes SQL à partir de questions en langage naturel, avec Ollama.
+- Interface de conversation Streamlit et API FastAPI.
+- Validation SQL avec SQLGlot : une seule requête de lecture, tables, colonnes et fonctions autorisées, interdiction des écritures et du verrouillage, et limite du nombre de lignes.
+- Analyse de l’intention en français et en anglais pour les indicateurs reconnus : chiffre d’affaires, frais de port, nombre de commandes, délai moyen de livraison et notes.
+- Comparaison de l’indicateur demandé avec la requête SQL avant son exécution. En cas d’écart, l’application demande une précision et n’exécute pas la requête.
+- Reconnaissance des projections provenant des CTE sélectionnées, sans accepter un indicateur présent uniquement dans une CTE non utilisée.
+- Exécution en lecture seule : rôle PostgreSQL limité à `SELECT` et base SQLite ouverte en mode lecture seule.
 
-- `GET /health` : état PostgreSQL et modèle configuré.
-- `POST /api/ask` avec `{"question":"..."}` : génération locale, validation, exécution et restitution.
+Ces contrôles couvrent les règles explicitement implémentées ; ils ne garantissent pas que chaque requête générée représente parfaitement l’intention de l’utilisateur.
 
-La réponse `ok` inclut le SQL réellement exécuté, les colonnes et lignes, l’indication de troncature, les hypothèses, le modèle et la durée. L’interface Streamlit permet de saisir une question et d’afficher le résultat ainsi que le SQL généré.
+## Limites et sécurité
 
-## Sécurité incluse
+Le mode Docker est fourni avec des mots de passe de développement et des données synthétiques. Avant toute exposition à un réseau ou à des utilisateurs réels, configurez des secrets, mettez en place une authentification et un journal d’audit, puis effectuez une revue de sécurité. Les garde-fous du validateur et les instructions envoyées au modèle ne remplacent pas les permissions de la base de données.
 
-Le validateur SQLGlot autorise uniquement une instruction de lecture sur `mart.mart_ventes`, interdit les opérations d’écriture et le verrouillage, n’autorise qu’une liste réduite de fonctions analytiques et plafonne `LIMIT`. PostgreSQL utilise un rôle distinct limité à `SELECT` et une transaction en lecture seule. Le mode SQLite local ouvre le datamart sans autoriser les écritures.
-
-**Limite à traiter avant exposition hors machine :** les mots de passe de Compose sont des valeurs de développement. Remplacez-les par des secrets, ajoutez authentification et journal d’audit persistant, et réalisez une revue de sécurité avant toute exposition réseau. Le validateur AST et les instructions du prompt ne remplacent jamais les permissions de la base.
-
-## Structure
+## Fichiers principaux
 
 ```text
-app/main.py             API, appel Ollama et exécution SQL
-app/validator.py        garde-fous AST SQL
-streamlit_app.py        interface graphique Streamlit
-scripts/setup_db.py     création de la base et du rôle applicatif
-db/init/001_demo.sql   schéma et lignes de démonstration synthétiques
-tests/test_validator.py tests des cas sûrs et des attaques
+app/main.py                 API, appel Ollama et pipeline de requête
+app/query_intent.py         règles de vérification des indicateurs demandés
+app/validator.py            analyse et validation SQL avec SQLGlot
+app/local_data.py           création du datamart SQLite et accès local en lecture seule
+streamlit_app.py            interface utilisateur
+scripts/import_olist.py     import des CSV Olist vers SQLite
+db/init/001_demo.sql        schéma PostgreSQL et données synthétiques Docker
+tests/                      tests du validateur, de l’intention et du pipeline API
 ```
-
-Les CSV Olist sont lus depuis `data/` et restent ignorés par Git ; le datamart SQLite généré dans ce dossier l’est également.

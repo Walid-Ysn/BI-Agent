@@ -183,7 +183,7 @@ def render_validated_sql(sql: str, dialect: str) -> str:
     if dialect != "sqlite":
         return sql
 
-    tree = sqlglot.parse_one(sql, read="postgres")
+    tree = sqlglot.parse_one(sql, read="sqlite")
     for total in tree.find_all(sqlglot.exp.Sum):
         if (
             isinstance(total.this, sqlglot.exp.Column)

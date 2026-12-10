@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
 from app.local_data import DEFAULT_MART_PATH, create_readonly_local_engine, render_validated_sql
+from app.query_intent import find_metric_mismatches
 from app.validator import SQLValidationError, validate_and_limit_sql
 
 logging.basicConfig(level=logging.INFO)
@@ -68,6 +69,7 @@ MODEL_CONTRACT = {
 }
 
 SQL_DIALECT = "SQLite" if LOCAL_DATA_MODE else "PostgreSQL"
+SQLGLOT_DIALECT = "sqlite" if LOCAL_DATA_MODE else "postgres"
 TABLE_REFERENCE = "mart_ventes" if LOCAL_DATA_MODE else "mart.mart_ventes"
 ORDER_DATE_TYPE = "texte ISO (AAAA-MM-JJ)" if LOCAL_DATA_MODE else "date"
 DATE_GUIDANCE = (
@@ -82,7 +84,9 @@ Le seul objet interrogeable est {TABLE_REFERENCE} avec les colonnes:
 order_id (texte), order_date ({ORDER_DATE_TYPE}), customer_state (texte), product_category (texte),
 seller_state (texte), order_status (texte), price (numérique), freight_value (numérique),
 review_score (numérique nullable), delivery_days (entier nullable).
-Définitions: chiffre d'affaires des articles = SUM(price); frais de port = SUM(freight_value).
+Définitions: chiffre d'affaires des articles = SUM(price); frais de port = SUM(freight_value);
+nombre de commandes = COUNT(DISTINCT order_id); délai moyen = AVG(delivery_days);
+note moyenne = AVG(review_score).
 Une ligne représente un article de commande. Ne joins pas de tables supplémentaires.
 Si la demande est ambiguë ou hors ventes/livraisons/satisfaction, demande une précision ou refuse.
 {DATE_GUIDANCE}
@@ -181,7 +185,29 @@ async def ask(request: AskRequest) -> AskResponse:
     if not isinstance(sql, str) or not sql.strip():
         raise HTTPException(status_code=502, detail="Le modèle n'a pas fourni de requête SQL.")
     try:
-        safe_sql = validate_and_limit_sql(sql, max_rows=MAX_ROWS)
+        safe_sql = validate_and_limit_sql(
+            sql,
+            max_rows=MAX_ROWS,
+            source_dialect=SQLGLOT_DIALECT,
+        )
+        metric_mismatches = find_metric_mismatches(
+            request.question.strip(),
+            safe_sql,
+            dialect=SQLGLOT_DIALECT,
+        )
+        if metric_mismatches:
+            elapsed = int((time.perf_counter() - started) * 1000)
+            logger.info("Generated SQL does not match requested metrics: %s", metric_mismatches)
+            return AskResponse(
+                status="needs_clarification",
+                explanation=(
+                    "La requête ne correspond pas clairement aux indicateurs demandés "
+                    f"({', '.join(metric_mismatches)}). Pouvez-vous préciser votre demande ?"
+                ),
+                assumptions=assumptions,
+                duration_ms=elapsed,
+                model=OLLAMA_MODEL,
+            )
         safe_sql = render_validated_sql(safe_sql, engine.dialect.name)
         columns, rows, truncated = run_readonly_query(safe_sql)
     except SQLValidationError as exc:
