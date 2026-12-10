@@ -1,6 +1,6 @@
-# Text-to-SQL MVP — Qwen3.8 27B + Ollama
+# Text-to-SQL MVP — Ollama
 
-Prototype local pour tester une boucle question en français → SQL PostgreSQL → validation en lecture seule → résultat, avec une interface graphique Streamlit. Le modèle par défaut est `qwen3.8:27b`.
+Prototype local pour tester une boucle question en français → SQL PostgreSQL → validation en lecture seule → résultat, avec une interface graphique Streamlit. Le mode Docker utilise `qwen3.8:27b` ; le démarrage local sous Windows utilise `qwen2.5:3b`.
 
 > **Données :** le mode Docker initialise PostgreSQL avec six lignes synthétiques `DEMO-*`. Le mode local sans Docker peut utiliser les CSV Olist présents dans `data/` pour construire un datamart SQLite local.
 
@@ -8,9 +8,10 @@ Prototype local pour tester une boucle question en français → SQL PostgreSQL 
 
 - Pour Docker : Docker Desktop avec Docker Compose v2.
 - Pour le mode local sans Docker : Python 3.11+ et Ollama installés ; PostgreSQL n’est pas requis.
-- Le modèle `qwen3.8:27b` téléchargé depuis Ollama. La variante standard indiquée dans la bibliothèque fait environ **18 Go** à télécharger ; il faut aussi de la mémoire supplémentaire pour l’inférence et le contexte. La consommation exacte dépend du matériel, de la quantification et de la longueur de contexte. Le MVP fixe `OLLAMA_NUM_CTX=8192` pour éviter d’allouer par défaut une très grande fenêtre de contexte.
+- Pour Docker : le modèle `qwen3.8:27b` doit être téléchargé dans le service Ollama. La variante standard fait environ **18 Go** ; il faut aussi de la mémoire supplémentaire pour l’inférence et le contexte. La consommation exacte dépend du matériel, de la quantification et de la longueur de contexte. Le MVP fixe `OLLAMA_NUM_CTX=8192` pour éviter d’allouer par défaut une très grande fenêtre de contexte.
+- Pour le mode local sous Windows : Ollama doit être installé et `qwen2.5:3b` téléchargé dans le service Ollama de l’hôte.
 
-La taille du modèle peut rendre l’exécution lente ou impossible sur une machine disposant de peu de mémoire. Dans ce cas, utilisez un modèle plus petit et modifiez la variable `OLLAMA_MODEL`.
+La taille du modèle Docker peut rendre l’exécution lente ou impossible sur une machine disposant de peu de mémoire. Le modèle local `qwen2.5:3b` est plus léger.
 
 ## Démarrage avec Docker
 
@@ -33,14 +34,15 @@ curl -X POST http://localhost:8000/api/ask \
 
 ## Démarrage sans Docker sous Windows
 
-Dans PowerShell, placez-vous à la racine du projet. Les dépendances sont disponibles dans `.venv`. Listez les modèles Ollama installés et choisissez celui déjà présent :
+Dans PowerShell, placez-vous à la racine du projet. Les dépendances sont disponibles dans `.venv`. Téléchargez le modèle utilisé pour le mode local, puis vérifiez qu’il est installé :
 
 ```powershell
+ollama pull qwen2.5:3b
 ollama list
 $env:OLLAMA_MODEL = "qwen2.5:3b"
 ```
 
-Le modèle 3B, déjà installé, est recommandé pour un test plus rapide et moins gourmand en mémoire. Pour utiliser `qwen3.8:27b`, remplacez cette valeur si la machine dispose de suffisamment de mémoire.
+`qwen2.5:3b` doit apparaître dans la liste des modèles installés.
 
 Vérifiez que les CSV sont présents dans `data/`, puis construisez le datamart local. Cette commande lit les CSV et crée `data/olist_mart.sqlite3` sans modifier les fichiers sources :
 
