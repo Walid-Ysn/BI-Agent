@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import sqlglot
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
@@ -33,12 +34,27 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
 OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "8192"))
 MAX_ROWS = int(os.getenv("MAX_ROWS", "200"))
 QUERY_TIMEOUT_MS = int(os.getenv("QUERY_TIMEOUT_MS", "5000"))
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if origin.strip()
+]
 
 if LOCAL_DATA_MODE:
     engine: Engine = create_readonly_local_engine(LOCAL_MART_PATH)
 else:
     engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_size=5, max_overflow=0)
 app = FastAPI(title="Assistant BI Text-to-SQL MVP", version="0.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
 
 
 class AskRequest(BaseModel):

@@ -46,13 +46,17 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  ui:
-    build: .
-    command: ["streamlit", "run", "streamlit_app.py", "--server.address=0.0.0.0", "--server.port=8501"]
+  frontend:
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0 --port 5173"
     environment:
-      API_URL: http://api:8000
+      VITE_API_URL: http://localhost:8000
+    volumes:
+      - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
     ports:
-      - "8501:8501"
+      - "5173:5173"
     depends_on:
       - api
     restart: unless-stopped
@@ -60,3 +64,4 @@ services:
 volumes:
   pgdata:
   ollama:
+  frontend_node_modules:

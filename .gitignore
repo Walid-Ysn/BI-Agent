@@ -6,3 +6,7 @@ __pycache__/
 data/*.csv
 data/*.sqlite3
 data/*.sqlite3.tmp
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.local
