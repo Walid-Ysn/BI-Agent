@@ -1,5 +1,7 @@
 CREATE ROLE text2sql_ro LOGIN PASSWORD 'text2sql_ro_dev' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+CREATE ROLE text2sql_app LOGIN PASSWORD 'text2sql_app_dev' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
 CREATE SCHEMA mart;
+CREATE SCHEMA app;
 
 CREATE TABLE mart.mart_ventes (
     order_id TEXT NOT NULL,
@@ -27,3 +29,25 @@ VALUES
 GRANT USAGE ON SCHEMA mart TO text2sql_ro;
 GRANT SELECT ON mart.mart_ventes TO text2sql_ro;
 ALTER DEFAULT PRIVILEGES IN SCHEMA mart GRANT SELECT ON TABLES TO text2sql_ro;
+
+CREATE TABLE app.conversations (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE app.conversation_messages (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES app.conversations(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    payload JSONB,
+    created_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX idx_conversation_messages_conversation
+    ON app.conversation_messages (conversation_id, created_at);
+
+GRANT USAGE ON SCHEMA app TO text2sql_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON app.conversations, app.conversation_messages TO text2sql_app;

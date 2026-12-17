@@ -24,6 +24,27 @@ function extractFilters(sql) {
   return match[1].replace(/\s+/g, " ").trim();
 }
 
+function ChartHint({ hint }) {
+  if (!hint) {
+    return null;
+  }
+
+  const details =
+    hint.type === "kpi"
+      ? `Indicateur : ${hint.value}`
+      : hint.x && hint.y?.length
+        ? `Axe : ${hint.x} · Mesures : ${hint.y.join(", ")}`
+        : "Les résultats contiennent des mesures numériques.";
+
+  return (
+    <div className="chart-hint" role="status">
+      <p className="chart-hint__title">Suggestion de visualisation · {hint.type}</p>
+      <p className="chart-hint__body">{details}</p>
+      {hint.reason && <p className="chart-hint__reason">{hint.reason}</p>}
+    </div>
+  );
+}
+
 function SqlPanel({ sql }) {
   const [copyState, setCopyState] = useState("idle");
   const timerRef = useRef(null);
@@ -165,6 +186,8 @@ export default function AnswerPanel({ answer }) {
             Résultats limités à la limite de lignes configurée.
           </Notice>
         )}
+
+        <ChartHint hint={data.chart_hint} />
 
         <div className="answer__block">
           <h3 className="answer__label">Hypothèses</h3>

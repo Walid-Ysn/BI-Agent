@@ -1,4 +1,19 @@
-export default function Sidebar({ health, onCheckHealth, onNewAnalysis, loading }) {
+function formatConversationDate(value) {
+  if (!value) return "";
+  return new Intl.DateTimeFormat("fr-FR", { day: "2-digit", month: "short" }).format(
+    new Date(value),
+  );
+}
+
+export default function Sidebar({
+  health,
+  onCheckHealth,
+  onNewAnalysis,
+  onSelectConversation,
+  conversations,
+  activeConversationId,
+  loading,
+}) {
   const busy = health.state === "checking";
 
   return (
@@ -39,7 +54,30 @@ export default function Sidebar({ health, onCheckHealth, onNewAnalysis, loading 
         <h2 id="history-heading" className="section-title">
           Historique
         </h2>
-        <p className="sidebar__empty">Les analyses de cette session apparaîtront ici.</p>
+        {conversations.length === 0 ? (
+          <p className="sidebar__empty">Vos conversations persistantes apparaîtront ici.</p>
+        ) : (
+          <ul className="conversation-list">
+            {conversations.map((conversation) => (
+              <li key={conversation.id}>
+                <button
+                  type="button"
+                  className={`conversation-item${
+                    conversation.id === activeConversationId ? " conversation-item--active" : ""
+                  }`}
+                  onClick={() => onSelectConversation(conversation.id)}
+                  disabled={loading}
+                >
+                  <span className="conversation-item__title">{conversation.title}</span>
+                  <span className="conversation-item__meta">
+                    {formatConversationDate(conversation.updated_at)}
+                    {conversation.message_count > 0 ? ` · ${conversation.message_count}` : ""}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </nav>
 
       <div className="sidebar__footer">

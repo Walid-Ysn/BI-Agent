@@ -2,9 +2,9 @@ services:
   db:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: text2sql
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres_dev_only
+      POSTGRES_DB: ${POSTGRES_DB:-text2sql}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_dev_only}
     ports:
       - "5432:5432"
     volumes:
@@ -18,32 +18,56 @@ services:
 
   ollama:
     image: ollama/ollama:latest
+    environment:
+      OLLAMA_MODEL: ${COMPOSE_OLLAMA_MODEL:-qwen3.8:27b}
     ports:
       - "11434:11434"
     volumes:
       - ollama:/root/.ollama
     healthcheck:
-      test: ["CMD", "ollama", "list"]
+      test: ["CMD-SHELL", "ollama show \"$${OLLAMA_MODEL}\" >/dev/null 2>&1"]
       interval: 10s
       timeout: 5s
       retries: 20
 
+  db-migrate:
+    image: postgres:16-alpine
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres_dev_only}
+    volumes:
+      - ./db/migrations:/migrations:ro
+    command:
+      ["sh", "-c", "psql -h db -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-text2sql} -v ON_ERROR_STOP=1 -f /migrations/002_conversations.sql"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
   api:
     build: .
     environment:
-      DATABASE_URL: postgresql+psycopg://text2sql_ro:text2sql_ro_dev@db:5432/text2sql
+      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg://text2sql_ro:text2sql_ro_dev@db:5432/text2sql}
+      CONVERSATION_DATABASE_URL: ${COMPOSE_CONVERSATION_DATABASE_URL:-postgresql+psycopg://text2sql_app:text2sql_app_dev@db:5432/text2sql}
       OLLAMA_URL: http://ollama:11434
-      OLLAMA_MODEL: qwen3.8:27b
-      OLLAMA_NUM_CTX: 8192
-      MAX_ROWS: 200
-      QUERY_TIMEOUT_MS: 5000
+      OLLAMA_MODEL: ${COMPOSE_OLLAMA_MODEL:-qwen3.8:27b}
+      OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-8192}
+      MAX_ROWS: ${MAX_ROWS:-200}
+      QUERY_TIMEOUT_MS: ${QUERY_TIMEOUT_MS:-5000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
     ports:
       - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, urllib.request; data=json.load(urllib.request.urlopen('http://localhost:8000/health', timeout=3)); raise SystemExit(0 if data.get('status') == 'ok' else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
     depends_on:
       db:
         condition: service_healthy
       ollama:
         condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   frontend:
@@ -51,14 +75,15 @@ services:
     working_dir: /app
     command: sh -c "npm install && npm run dev -- --host 0.0.0.0 --port 5173"
     environment:
-      VITE_API_URL: http://localhost:8000
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
     volumes:
       - ./frontend:/app
       - frontend_node_modules:/app/node_modules
     ports:
       - "5173:5173"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

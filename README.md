@@ -1,6 +1,6 @@
 # Assistant BI conversationnel — Text-to-SQL
 
-Prototype local qui transforme une question en français ou en anglais en requête SQL, vérifie cette requête, puis affiche les résultats dans une interface Streamlit.
+Prototype local qui transforme une question en français ou en anglais en requête SQL, vérifie cette requête, puis affiche les résultats dans une interface React/Vite.
 
 L’application comprend une API FastAPI, un modèle Ollama local et une base de données. Elle propose deux modes :
 
@@ -15,6 +15,7 @@ L’application comprend une API FastAPI, un modèle Ollama local et une base de
 
 - Windows et PowerShell.
 - Python 3.12 ou plus récent.
+- Node.js 22 ou plus récent pour l’interface React/Vite.
 - Ollama installé et en cours d’exécution.
 - Le modèle Ollama `qwen2.5:3b`.
 - Les sept fichiers CSV Olist décrits à l’étape 3 ci-dessous. Ils ne sont pas inclus dans ce dépôt.
@@ -86,66 +87,84 @@ $env:LOCAL_MART_PATH = "$PWD\data\olist_mart.sqlite3"
 $env:OLLAMA_URL = "http://localhost:11434"
 $env:OLLAMA_MODEL = "qwen2.5:3b"
 $env:OLLAMA_NUM_CTX = "4096"
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8002
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
 
-Laissez cette fenêtre ouverte. L’API est disponible à `http://localhost:8002`.
+Laissez cette fenêtre ouverte. L’API est disponible à `http://localhost:8000`.
 
 ### 5. Démarrer l’interface
 
 Dans la deuxième fenêtre PowerShell, toujours à la racine du projet :
 
 ```powershell
-$env:API_URL = "http://localhost:8002"
-.\.venv\Scripts\python.exe -m streamlit run streamlit_app.py --server.port 8501
+cd frontend
+npm ci
+npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
-Ouvrez l’interface à l’adresse **http://localhost:8501**. La documentation interactive de l’API est disponible à **http://localhost:8002/docs**.
+Ouvrez l’interface à l’adresse **http://localhost:5173**. La documentation interactive de l’API est disponible à **http://localhost:8000/docs**.
 
 ## Démarrage avec Docker Compose
 
-Depuis la racine du projet, démarrez d’abord PostgreSQL et Ollama :
+Depuis la racine du projet, copiez d’abord `.env.example` vers `.env`, puis démarrez PostgreSQL et Ollama :
 
 ```powershell
-docker compose up -d db ollama
+docker compose --env-file .env.example up -d db ollama
 ```
 
 Téléchargez ensuite le modèle dans le service Ollama. Le modèle peut nécessiter un téléchargement long et plusieurs gigaoctets d’espace disque :
 
 ```powershell
-docker compose exec ollama ollama pull qwen3.8:27b
+docker compose --env-file .env.example exec ollama ollama pull qwen3.8:27b
 ```
 
 Une fois le téléchargement terminé, construisez et démarrez l’application :
 
 ```powershell
-docker compose up -d --build
-docker compose ps
+docker compose --env-file .env.example up -d --build
+docker compose --env-file .env.example ps
 ```
 
-L’interface Streamlit est à **http://localhost:8501**. L’API est à **http://localhost:8000** et sa documentation interactive à **http://localhost:8000/docs**.
+L’interface React/Vite est à **http://localhost:5173**. L’API est à **http://localhost:8000** et sa documentation interactive à **http://localhost:8000/docs**.
+
+Le service `db-migrate` crée ou met à jour les tables de conversations dans le schéma PostgreSQL `app` avant le démarrage de l’API.
 
 Pour arrêter les services sans supprimer les données persistantes :
 
 ```powershell
-docker compose down
+docker compose --env-file .env.example down
 ```
 
 ## Vérifier l’application et envoyer une question
 
-En mode local, vérifiez l’API dans un navigateur à `http://localhost:8002/health`. Avec Docker, utilisez `http://localhost:8000/health`.
+Vérifiez l’API dans un navigateur à `http://localhost:8000/health`.
 
 Pour envoyer une question en mode local depuis PowerShell :
 
 ```powershell
 Invoke-RestMethod `
-  -Uri "http://localhost:8002/api/ask" `
+  -Uri "http://localhost:8000/api/ask" `
   -Method Post `
   -ContentType "application/json" `
   -Body (@{ question = "Quel est le chiffre d’affaires par catégorie ?" } | ConvertTo-Json)
 ```
 
-Pour Docker, remplacez le port `8002` par `8000`. En cas de succès, la réponse fournit le SQL utilisé, les colonnes, les lignes, les hypothèses et la durée. Une question ambiguë ou une incohérence entre l’indicateur demandé et le SQL produit renvoie une demande de précision.
+En cas de succès, la réponse fournit le SQL utilisé, les colonnes, les lignes, les hypothèses et la durée. Une question ambiguë ou une incohérence entre l’indicateur demandé et le SQL produit renvoie une demande de précision.
+
+## Conversations persistantes
+
+L’interface crée une conversation au premier message, conserve les questions et réponses, recharge la conversation sélectionnée depuis la barre latérale et transmet les tours précédents au modèle pour les questions de suivi.
+
+Les endpoints dédiés sont :
+
+```text
+POST /api/conversations
+GET  /api/conversations
+GET  /api/conversations/{conversation_id}
+POST /api/conversations/{conversation_id}/ask
+```
+
+En mode local, les conversations sont stockées dans `data/conversations.sqlite3`, séparément du datamart ; les requêtes analytiques restent exécutées avec la connexion SQLite en lecture seule.
 
 ## Exécuter les tests
 
@@ -155,12 +174,13 @@ Depuis la racine du dépôt, sous Windows PowerShell :
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-La suite complète a été exécutée avec succès : **43 tests passés**. Des avertissements de dépréciation liés à `pytest-asyncio` peuvent s’afficher ; ils n’ont pas empêché les tests de réussir.
+La suite comprend les tests du validateur SQL, de l’intention, du datamart local et du pipeline API. Exécutez-la avec `\.venv\Scripts\python.exe -m pytest -q`.
 
 ## Fonctionnalités principales
 
 - Génération de requêtes SQL à partir de questions en langage naturel, avec Ollama.
-- Interface de conversation Streamlit et API FastAPI.
+- Interface React/Vite et API FastAPI.
+- Suggestion de visualisation retournée avec les résultats lorsque leur forme le permet.
 - Validation SQL avec SQLGlot : une seule requête de lecture, tables, colonnes et fonctions autorisées, interdiction des écritures et du verrouillage, et limite du nombre de lignes.
 - Analyse de l’intention en français et en anglais pour les indicateurs reconnus : chiffre d’affaires, frais de port, nombre de commandes, délai moyen de livraison et notes.
 - Comparaison de l’indicateur demandé avec la requête SQL avant son exécution. En cas d’écart, l’application demande une précision et n’exécute pas la requête.
@@ -180,7 +200,8 @@ app/main.py                 API, appel Ollama et pipeline de requête
 app/query_intent.py         règles de vérification des indicateurs demandés
 app/validator.py            analyse et validation SQL avec SQLGlot
 app/local_data.py           création du datamart SQLite et accès local en lecture seule
-streamlit_app.py            interface utilisateur
+app/conversation_store.py   persistance des conversations et messages
+frontend/                   interface React/Vite
 scripts/import_olist.py     import des CSV Olist vers SQLite
 db/init/001_demo.sql        schéma PostgreSQL et données synthétiques Docker
 tests/                      tests du validateur, de l’intention et du pipeline API

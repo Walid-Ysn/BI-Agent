@@ -1,15 +1,86 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import { API_URL, ApiError, askQuestion, checkHealth } from "../api.js";
+import {
+  API_URL,
+  ApiError,
+  askConversation,
+  checkHealth,
+  createConversation,
+  getConversation,
+  listConversations,
+} from "../api.js";
 
 const INITIAL_HEALTH = { state: "idle", message: "" };
 const INITIAL_ANSWER = { state: "idle", data: null, error: null };
+
+function errorMessage(error) {
+  let message = "La requête n’a pas abouti. Vérifiez l’état de l’API.";
+  if (!(error instanceof ApiError)) return message;
+  if (error.kind === "http") {
+    if (error.status === 503) {
+      const hint = /vérifiez/i.test(error.detail || "")
+        ? ""
+        : " Vérifiez qu’Ollama est démarré et que le modèle configuré est installé.";
+      return `${error.detail}${hint}`;
+    }
+    if (error.status === 422) {
+      return `${error.detail} Vérifiez que la base de données est accessible.`;
+    }
+    return `La requête n’a pas abouti : ${error.detail}`;
+  }
+  if (error.kind === "network") {
+    return `Impossible de joindre l’API. Vérifiez qu’elle est démarrée sur ${API_URL}.`;
+  }
+  return error.message;
+}
 
 export function useAssistant() {
   const [question, setQuestion] = useState("");
   const [validationWarning, setValidationWarning] = useState("");
   const [health, setHealth] = useState(INITIAL_HEALTH);
   const [answer, setAnswer] = useState(INITIAL_ANSWER);
+  const [conversations, setConversations] = useState([]);
+  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  const refreshConversations = useCallback(async () => {
+    const items = await listConversations();
+    setConversations(items);
+    return items;
+  }, []);
+
+  const loadConversation = useCallback(async (conversationId) => {
+    setHistoryLoading(true);
+    setAnswer(INITIAL_ANSWER);
+    try {
+      const conversation = await getConversation(conversationId);
+      setActiveConversationId(conversation.id);
+      setMessages(conversation.messages || []);
+      setQuestion("");
+      setValidationWarning("");
+    } catch (error) {
+      setAnswer({ state: "error", data: null, error: errorMessage(error) });
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    listConversations()
+      .then((items) => {
+        if (cancelled) return;
+        setConversations(items);
+        if (items.length > 0) loadConversation(items[0].id);
+      })
+      .catch(() => {
+        if (!cancelled) setConversations([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadConversation]);
 
   const selectExample = useCallback((example) => {
     setQuestion(example);
@@ -17,6 +88,8 @@ export function useAssistant() {
   }, []);
 
   const resetAssistant = useCallback(() => {
+    setActiveConversationId(null);
+    setMessages([]);
     setQuestion("");
     setValidationWarning("");
     setAnswer(INITIAL_ANSWER);
@@ -26,10 +99,15 @@ export function useAssistant() {
     setHealth({ state: "checking", message: "" });
     try {
       const info = await checkHealth();
-      if (info && info.database) {
+      if (info && info.database && info.model_available) {
         setHealth({
           state: "success",
-          message: `API et base disponibles · modèle ${info.model || "inconnu"}`,
+          message: `API, base et modèle disponibles · ${info.model || "modèle inconnu"}`,
+        });
+      } else if (info && info.database) {
+        setHealth({
+          state: "warning",
+          message: `Base disponible, mais le modèle ${info.model || "configuré"} est indisponible dans Ollama.`,
         });
       } else {
         setHealth({
@@ -58,31 +136,24 @@ export function useAssistant() {
     setAnswer({ state: "loading", data: null, error: null });
 
     try {
-      const data = await askQuestion(trimmed);
+      let conversationId = activeConversationId;
+      if (!conversationId) {
+        const title = trimmed.length > 120 ? `${trimmed.slice(0, 117)}...` : trimmed;
+        const created = await createConversation(title);
+        conversationId = created.id;
+        setActiveConversationId(conversationId);
+      }
+
+      const data = await askConversation(conversationId, trimmed);
+      const conversation = await getConversation(conversationId);
+      setMessages(conversation.messages || []);
+      await refreshConversations();
+      setQuestion("");
       setAnswer({ state: "success", data, error: null });
     } catch (error) {
-      let message = "La requête n’a pas abouti. Vérifiez l’état de l’API.";
-      if (error instanceof ApiError) {
-        if (error.kind === "http") {
-          if (error.status === 503) {
-            const hint = /vérifiez/i.test(error.detail || "")
-              ? ""
-              : " Vérifiez qu’Ollama est démarré et que le modèle configuré est installé.";
-            message = `${error.detail}${hint}`;
-          } else if (error.status === 422) {
-            message = `${error.detail} Vérifiez que la base de données est accessible.`;
-          } else {
-            message = `La requête n’a pas abouti : ${error.detail}`;
-          }
-        } else if (error.kind === "network") {
-          message = `Impossible de joindre l’API. Vérifiez qu’elle est démarrée sur ${API_URL}.`;
-        } else {
-          message = error.message;
-        }
-      }
-      setAnswer({ state: "error", data: null, error: message });
+      setAnswer({ state: "error", data: null, error: errorMessage(error) });
     }
-  }, [question]);
+  }, [activeConversationId, question, refreshConversations]);
 
   return {
     question,
@@ -92,7 +163,12 @@ export function useAssistant() {
     validationWarning,
     health,
     answer,
+    conversations,
+    activeConversationId,
+    messages,
+    historyLoading,
     verifyConnection,
+    loadConversation,
     submitQuestion,
   };
 }

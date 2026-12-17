@@ -68,6 +68,57 @@ export async function checkHealth() {
   return response.json();
 }
 
+async function requestJson(url, options = {}, timeoutMs = 10000) {
+  const response = await fetchWithTimeout(url, options, timeoutMs);
+  if (!response.ok) {
+    throw new ApiError(
+      "http",
+      "Requête refusée.",
+      await readErrorDetail(response),
+      response.status,
+    );
+  }
+  try {
+    return await response.json();
+  } catch {
+    throw new ApiError("http", "Réponse invalide.", "Réponse illisible de l’API.", response.status);
+  }
+}
+
+export async function listConversations() {
+  return requestJson(`${API_URL}/api/conversations`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+  });
+}
+
+export async function createConversation(title) {
+  return requestJson(`${API_URL}/api/conversations`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ title }),
+  });
+}
+
+export async function getConversation(conversationId) {
+  return requestJson(`${API_URL}/api/conversations/${encodeURIComponent(conversationId)}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+  });
+}
+
+export async function askConversation(conversationId, question) {
+  return requestJson(
+    `${API_URL}/api/conversations/${encodeURIComponent(conversationId)}/ask`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ question }),
+    },
+    100000,
+  );
+}
+
 export async function askQuestion(question) {
   const response = await fetchWithTimeout(
     `${API_URL}/api/ask`,

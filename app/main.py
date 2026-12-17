@@ -5,18 +5,22 @@ import logging
 import os
 import re
 import time
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import httpx
 import sqlglot
 from fastapi import FastAPI, HTTPException
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, URL
+from sqlalchemy.pool import NullPool
 
 from app.local_data import DEFAULT_MART_PATH, create_readonly_local_engine, render_validated_sql
+from app.conversation_store import ConversationNotFoundError, ConversationStore
 from app.query_intent import find_metric_mismatches
 from app.validator import SQLValidationError, validate_and_limit_sql
 
@@ -29,11 +33,15 @@ DATABASE_URL = os.getenv(
 )
 LOCAL_DATA_MODE = DATABASE_URL.startswith("sqlite:")
 LOCAL_MART_PATH = Path(os.getenv("LOCAL_MART_PATH", DEFAULT_MART_PATH))
+LOCAL_CONVERSATION_PATH = Path(
+    os.getenv("LOCAL_CONVERSATION_PATH", LOCAL_MART_PATH.with_name("conversations.sqlite3"))
+)
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
 OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "8192"))
 MAX_ROWS = int(os.getenv("MAX_ROWS", "200"))
 QUERY_TIMEOUT_MS = int(os.getenv("QUERY_TIMEOUT_MS", "5000"))
+CONVERSATION_DATABASE_URL = os.getenv("CONVERSATION_DATABASE_URL")
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
@@ -45,8 +53,18 @@ CORS_ORIGINS = [
 
 if LOCAL_DATA_MODE:
     engine: Engine = create_readonly_local_engine(LOCAL_MART_PATH)
+    conversation_engine: Engine = create_engine(
+        URL.create("sqlite+pysqlite", database=str(LOCAL_CONVERSATION_PATH)),
+        poolclass=NullPool,
+    )
 else:
     engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_size=5, max_overflow=0)
+    conversation_engine = (
+        create_engine(CONVERSATION_DATABASE_URL, pool_pre_ping=True, pool_size=2, max_overflow=0)
+        if CONVERSATION_DATABASE_URL
+        else None
+    )
+conversation_store = ConversationStore(conversation_engine) if conversation_engine else None
 app = FastAPI(title="Assistant BI Text-to-SQL MVP", version="0.1.0")
 app.add_middleware(
     CORSMiddleware,
@@ -68,9 +86,28 @@ class AskResponse(BaseModel):
     rows: list[dict[str, Any]] = []
     truncated: bool = False
     explanation: str | None = None
+    chart_hint: dict[str, Any] | None = None
     assumptions: list[str] = []
     duration_ms: int
     model: str
+    conversation_id: str | None = None
+    message_id: str | None = None
+
+
+class CreateConversationRequest(BaseModel):
+    title: str = Field(default="Nouvelle conversation", min_length=1, max_length=120)
+
+
+class ConversationSummary(BaseModel):
+    id: str
+    title: str
+    created_at: str
+    updated_at: str
+    message_count: int
+
+
+class ConversationDetail(ConversationSummary):
+    messages: list[dict[str, Any]] = []
 
 
 MODEL_CONTRACT = {
@@ -124,13 +161,21 @@ def extract_json(payload: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-async def generate_sql(question: str) -> dict[str, Any]:
+def build_model_messages(
+    question: str, history: list[dict[str, str]] | None = None
+) -> list[dict[str, str]]:
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    for item in (history or [])[-20:]:
+        if item.get("role") in {"user", "assistant"} and item.get("content"):
+            messages.append({"role": item["role"], "content": item["content"]})
+    messages.append({"role": "user", "content": question})
+    return messages
+
+
+async def generate_sql(question: str, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
     request = {
         "model": OLLAMA_MODEL,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": question},
-        ],
+        "messages": build_model_messages(question, history),
         "format": MODEL_CONTRACT,
         "stream": False,
         "think": False,
@@ -162,6 +207,60 @@ def run_readonly_query(sql: str) -> tuple[list[str], list[dict[str, Any]], bool]
             raise
 
 
+def build_chart_hint(columns: list[str], rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Suggest a lightweight visualization from the tabular result shape."""
+    if not rows or not columns:
+        return None
+
+    numeric_types = (Decimal, float, int)
+    numeric_columns = [
+        column
+        for column in columns
+        if any(
+            isinstance(row.get(column), numeric_types)
+            and not isinstance(row.get(column), bool)
+            for row in rows
+        )
+    ]
+    dimensions = [column for column in columns if column not in numeric_columns]
+
+    if len(rows) == 1 and len(numeric_columns) == 1:
+        return {
+            "type": "kpi",
+            "value": numeric_columns[0],
+            "reason": "Une valeur agrégée unique peut être présentée comme un indicateur clé.",
+        }
+    if dimensions and numeric_columns:
+        return {
+            "type": "bar",
+            "x": dimensions[0],
+            "y": numeric_columns[:3],
+            "reason": "Une dimension et une ou plusieurs mesures numériques sont disponibles.",
+        }
+    if numeric_columns:
+        return {
+            "type": "line",
+            "x": columns[0],
+            "y": numeric_columns[:3],
+            "reason": "Les résultats contiennent des mesures numériques ordonnées.",
+        }
+    return None
+
+
+def check_ollama_model() -> tuple[bool, bool]:
+    """Return whether Ollama is reachable and whether the configured model exists."""
+    try:
+        with httpx.Client(timeout=httpx.Timeout(2.0, connect=1.0)) as client:
+            response = client.get(f"{OLLAMA_URL.rstrip('/')}/api/tags")
+            response.raise_for_status()
+        models = response.json().get("models", [])
+        names = {model.get("name") or model.get("model") for model in models}
+        available = OLLAMA_MODEL in names or f"{OLLAMA_MODEL}:latest" in names
+        return True, available
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+        return False, False
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     db_ok = False
@@ -171,14 +270,24 @@ def health() -> dict[str, Any]:
         db_ok = True
     except Exception:
         logger.exception("Health check PostgreSQL failed")
-    return {"status": "ok" if db_ok else "degraded", "database": db_ok, "model": OLLAMA_MODEL}
+    ollama_ok, model_available = check_ollama_model()
+    return {
+        "status": "ok" if db_ok and model_available else "degraded",
+        "database": db_ok,
+        "ollama": ollama_ok,
+        "model": OLLAMA_MODEL,
+        "model_available": model_available,
+    }
 
 
-@app.post("/api/ask", response_model=AskResponse)
-async def ask(request: AskRequest) -> AskResponse:
+async def answer_question(question: str, history: list[dict[str, str]] | None = None) -> AskResponse:
     started = time.perf_counter()
     try:
-        generated = await generate_sql(request.question.strip())
+        generated = (
+            await generate_sql(question, history=history)
+            if history is not None
+            else await generate_sql(question)
+        )
     except httpx.HTTPError as exc:
         logger.warning("Ollama unavailable: %s", exc)
         raise HTTPException(status_code=503, detail="Ollama est inaccessible. Vérifiez le service et le modèle.") from exc
@@ -207,7 +316,7 @@ async def ask(request: AskRequest) -> AskResponse:
             source_dialect=SQLGLOT_DIALECT,
         )
         metric_mismatches = find_metric_mismatches(
-            request.question.strip(),
+            question,
             safe_sql,
             dialect=SQLGLOT_DIALECT,
         )
@@ -245,7 +354,65 @@ async def ask(request: AskRequest) -> AskResponse:
         rows=rows,
         truncated=truncated,
         explanation=explanation,
+        chart_hint=build_chart_hint(columns, rows),
         assumptions=assumptions,
         duration_ms=elapsed,
         model=OLLAMA_MODEL,
     )
+
+
+def require_conversation_store() -> ConversationStore:
+    if conversation_store is None:
+        raise HTTPException(
+            status_code=503,
+            detail="La persistance des conversations n'est pas configurée pour cette base PostgreSQL.",
+        )
+    return conversation_store
+
+
+@app.post("/api/ask", response_model=AskResponse)
+async def ask(request: AskRequest) -> AskResponse:
+    return await answer_question(request.question.strip())
+
+
+@app.post("/api/conversations", response_model=ConversationSummary)
+def create_conversation(request: CreateConversationRequest) -> ConversationSummary:
+    store = require_conversation_store()
+    return ConversationSummary.model_validate(store.create(request.title))
+
+
+@app.get("/api/conversations", response_model=list[ConversationSummary])
+def list_conversations() -> list[ConversationSummary]:
+    store = require_conversation_store()
+    return [ConversationSummary.model_validate(item) for item in store.list()]
+
+
+@app.get("/api/conversations/{conversation_id}", response_model=ConversationDetail)
+def get_conversation(conversation_id: str) -> ConversationDetail:
+    store = require_conversation_store()
+    try:
+        return ConversationDetail.model_validate(store.get(conversation_id))
+    except ConversationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Conversation introuvable.") from exc
+
+
+@app.post("/api/conversations/{conversation_id}/ask", response_model=AskResponse)
+async def ask_in_conversation(conversation_id: str, request: AskRequest) -> AskResponse:
+    store = require_conversation_store()
+    question = request.question.strip()
+    try:
+        history = store.model_history(conversation_id)
+        store.add_message(conversation_id, "user", question)
+        response = await answer_question(question, history=history)
+        assistant_payload = jsonable_encoder(response)
+        assistant_message = store.add_message(
+            conversation_id,
+            "assistant",
+            response.explanation or response.status,
+            payload=assistant_payload,
+        )
+        response.conversation_id = conversation_id
+        response.message_id = assistant_message["id"]
+        return response
+    except ConversationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Conversation introuvable.") from exc
