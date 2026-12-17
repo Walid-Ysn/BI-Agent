@@ -2,10 +2,6 @@
 __pycache__/
 .pytest_cache/
 .env
-*.py[cod]
-data/*.csv
-data/*.sqlite3
-data/*.sqlite3.tmp
 frontend/node_modules/
 frontend/dist/
 frontend/.env
