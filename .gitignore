@@ -7,3 +7,5 @@ frontend/dist/
 frontend/.env
 frontend/.env.local
 data/conversations.sqlite3
+.github/
+.*
