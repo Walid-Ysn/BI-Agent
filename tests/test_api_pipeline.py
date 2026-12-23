@@ -4,24 +4,25 @@ from app import main
 
 
 @pytest.mark.asyncio
-async def test_metric_mismatch_is_returned_without_executing_sql(monkeypatch):
+async def test_arbitrary_question_is_executed(monkeypatch):
     async def generate_sql(_question):
         return {
             "status": "ok",
-            "sql": "SELECT SUM(freight_value) FROM mart.mart_ventes",
+            "sql": "SELECT COUNT(*) FROM mart.mart_ventes",
             "assumptions": [],
             "clarification_question": None,
         }
 
-    def fail_if_executed(_sql):
-        pytest.fail("SQL execution must not run when metric intent does not match")
+    def fake_run_readonly_query(sql):
+        assert "COUNT(*)" in sql
+        return ["COUNT(*)"], [{"COUNT(*)": 42}], False
 
     monkeypatch.setattr(main, "generate_sql", generate_sql)
-    monkeypatch.setattr(main, "run_readonly_query", fail_if_executed)
+    monkeypatch.setattr(main, "run_readonly_query", fake_run_readonly_query)
 
     response = await main.ask(
-        main.AskRequest(question="Quel est le chiffre d'affaires des articles ?")
+        main.AskRequest(question="Show total orders ?")
     )
 
-    assert response.status == "needs_clarification"
-    assert response.sql is None
+    assert response.status == "ok"
+    assert response.sql is not None

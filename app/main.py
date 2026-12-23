@@ -21,7 +21,6 @@ from sqlalchemy.pool import NullPool
 
 from app.local_data import DEFAULT_MART_PATH, create_readonly_local_engine, render_validated_sql
 from app.conversation_store import ConversationNotFoundError, ConversationStore
-from app.query_intent import find_metric_mismatches
 from app.validator import SQLValidationError, validate_and_limit_sql
 
 logging.basicConfig(level=logging.INFO)
@@ -141,7 +140,8 @@ Définitions: chiffre d'affaires des articles = SUM(price); frais de port = SUM(
 nombre de commandes = COUNT(DISTINCT order_id); délai moyen = AVG(delivery_days);
 note moyenne = AVG(review_score).
 Une ligne représente un article de commande. Ne joins pas de tables supplémentaires.
-Si la demande est ambiguë ou hors ventes/livraisons/satisfaction, demande une précision ou refuse.
+Réponds à toute question qui peut être traduite en une requête SELECT unique sur cet objet.
+Si la question ne peut pas être interprétée avec les colonnes disponibles, demande une précision.
 {DATE_GUIDANCE}
 Le champ sql doit contenir une seule requête SELECT {SQL_DIALECT}. Ne réponds pas avec des blocs Markdown.
 """
@@ -315,24 +315,6 @@ async def answer_question(question: str, history: list[dict[str, str]] | None = 
             max_rows=MAX_ROWS,
             source_dialect=SQLGLOT_DIALECT,
         )
-        metric_mismatches = find_metric_mismatches(
-            question,
-            safe_sql,
-            dialect=SQLGLOT_DIALECT,
-        )
-        if metric_mismatches:
-            elapsed = int((time.perf_counter() - started) * 1000)
-            logger.info("Generated SQL does not match requested metrics: %s", metric_mismatches)
-            return AskResponse(
-                status="needs_clarification",
-                explanation=(
-                    "La requête ne correspond pas clairement aux indicateurs demandés "
-                    f"({', '.join(metric_mismatches)}). Pouvez-vous préciser votre demande ?"
-                ),
-                assumptions=assumptions,
-                duration_ms=elapsed,
-                model=OLLAMA_MODEL,
-            )
         safe_sql = render_validated_sql(safe_sql, engine.dialect.name)
         columns, rows, truncated = run_readonly_query(safe_sql)
     except SQLValidationError as exc:

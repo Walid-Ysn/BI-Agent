@@ -33,9 +33,9 @@ with st.sidebar:
     st.divider()
     st.markdown("**Exemples de questions**")
     st.markdown(
-        "- Quel est le chiffre d’affaires par catégorie ?\n"
-        "- Combien de commandes par mois en 2018 ?\n"
-        "- Quels sont les délais moyens par état ?"
+        "- Liste les états de livraison.\n"
+        "- Affiche les catégories de produits.\n"
+        "- Combien de commandes par statut ?"
     )
 
 with st.form("question_form", clear_on_submit=False):

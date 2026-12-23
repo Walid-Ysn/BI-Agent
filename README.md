@@ -146,10 +146,10 @@ Invoke-RestMethod `
   -Uri "http://localhost:8000/api/ask" `
   -Method Post `
   -ContentType "application/json" `
-  -Body (@{ question = "Quel est le chiffre d’affaires par catégorie ?" } | ConvertTo-Json)
+  -Body (@{ question = "Show total orders ?" } | ConvertTo-Json)
 ```
 
-En cas de succès, la réponse fournit le SQL utilisé, les colonnes, les lignes, les hypothèses et la durée. Une question ambiguë ou une incohérence entre l’indicateur demandé et le SQL produit renvoie une demande de précision.
+En cas de succès, la réponse fournit le SQL utilisé, les colonnes, les lignes, les hypothèses et la durée. Une question ambiguë demande une précision.
 
 ## Conversations persistantes
 
@@ -174,7 +174,7 @@ Depuis la racine du dépôt, sous Windows PowerShell :
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-La suite comprend les tests du validateur SQL, de l’intention, du datamart local et du pipeline API. Exécutez-la avec `\.venv\Scripts\python.exe -m pytest -q`.
+La suite comprend les tests du validateur SQL, du datamart local et du pipeline API. Exécutez-la avec `\.venv\Scripts\python.exe -m pytest -q`.
 
 ## Fonctionnalités principales
 
@@ -182,9 +182,6 @@ La suite comprend les tests du validateur SQL, de l’intention, du datamart loc
 - Interface React/Vite et API FastAPI.
 - Suggestion de visualisation retournée avec les résultats lorsque leur forme le permet.
 - Validation SQL avec SQLGlot : une seule requête de lecture, tables, colonnes et fonctions autorisées, interdiction des écritures et du verrouillage, et limite du nombre de lignes.
-- Analyse de l’intention en français et en anglais pour les indicateurs reconnus : chiffre d’affaires, frais de port, nombre de commandes, délai moyen de livraison et notes.
-- Comparaison de l’indicateur demandé avec la requête SQL avant son exécution. En cas d’écart, l’application demande une précision et n’exécute pas la requête.
-- Reconnaissance des projections provenant des CTE sélectionnées, sans accepter un indicateur présent uniquement dans une CTE non utilisée.
 - Exécution en lecture seule : rôle PostgreSQL limité à `SELECT` et base SQLite ouverte en mode lecture seule.
 
 Ces contrôles couvrent les règles explicitement implémentées ; ils ne garantissent pas que chaque requête générée représente parfaitement l’intention de l’utilisateur.
@@ -197,7 +194,6 @@ Le mode Docker est fourni avec des mots de passe de développement et des donné
 
 ```text
 app/main.py                 API, appel Ollama et pipeline de requête
-app/query_intent.py         règles de vérification des indicateurs demandés
 app/validator.py            analyse et validation SQL avec SQLGlot
 app/local_data.py           création du datamart SQLite et accès local en lecture seule
 app/conversation_store.py   persistance des conversations et messages

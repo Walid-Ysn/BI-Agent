@@ -1,7 +1,7 @@
 const EXAMPLES = [
-  "Quel est le chiffre d’affaires par catégorie ?",
-  "Combien de commandes par mois en 2018 ?",
-  "Quels sont les délais moyens par état ?",
+  "Liste les états de livraison.",
+  "Affiche les catégories de produits.",
+  "Combien de commandes par statut ?",
 ];
 
 export default function QuestionForm({
