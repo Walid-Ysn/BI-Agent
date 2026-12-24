@@ -115,7 +115,7 @@ export async function askConversation(conversationId, question) {
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ question }),
     },
-    100000,
+    300000,
   );
 }
 
@@ -130,7 +130,7 @@ export async function askQuestion(question) {
       },
       body: JSON.stringify({ question }),
     },
-    100000,
+    300000,
   );
   if (!response.ok) {
     throw new ApiError(

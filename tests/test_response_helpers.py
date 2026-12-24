@@ -1,32 +1,57 @@
-from decimal import Decimal
-
-from app.main import build_chart_hint
+from app.main import WidgetPlan, _adjust_widget
 
 
-def test_chart_hint_suggests_bar_for_dimension_and_measure() -> None:
-    hint = build_chart_hint(
-        ["product_category", "revenue"],
-        [
-            {"product_category": "books", "revenue": Decimal("84.90")},
-            {"product_category": "home", "revenue": Decimal("149.00")},
-        ],
+def test_adjust_widget_keeps_valid_axes_and_bar() -> None:
+    widget = WidgetPlan(
+        title="CA par catégorie",
+        chart_type="bar",
+        x_axis="product_category",
+        y_axis="revenue",
+        sql_query="SELECT product_category AS product_category, SUM(price) AS revenue FROM mart_ventes GROUP BY product_category",
     )
+    columns = ["product_category", "revenue"]
+    records = [
+        {"product_category": "books", "revenue": 84.9},
+        {"product_category": "home", "revenue": 149.0},
+    ]
 
-    assert hint == {
-        "type": "bar",
-        "x": "product_category",
-        "y": ["revenue"],
-        "reason": "Une dimension et une ou plusieurs mesures numériques sont disponibles.",
-    }
+    x_axis, y_axis, chart_type = _adjust_widget(widget, columns, records)
 
-
-def test_chart_hint_suggests_kpi_for_single_aggregate() -> None:
-    hint = build_chart_hint(["total_revenue"], [{"total_revenue": Decimal("233.90")}])
-
-    assert hint is not None
-    assert hint["type"] == "kpi"
-    assert hint["value"] == "total_revenue"
+    assert x_axis == "product_category"
+    assert y_axis == "revenue"
+    assert chart_type == "bar"
 
 
-def test_chart_hint_is_absent_when_result_has_no_numeric_measure() -> None:
-    assert build_chart_hint(["product_category"], [{"product_category": "books"}]) is None
+def test_adjust_widget_marks_single_aggregate_as_kpi() -> None:
+    widget = WidgetPlan(
+        title="CA total",
+        chart_type="bar",
+        x_axis="total_revenue",
+        y_axis="total_revenue",
+        sql_query="SELECT SUM(price) AS total_revenue FROM mart_ventes",
+    )
+    columns = ["total_revenue"]
+    records = [{"total_revenue": 233.9}]
+
+    _, y_axis, chart_type = _adjust_widget(widget, columns, records)
+
+    assert y_axis == "total_revenue"
+    assert chart_type == "kpi"
+
+
+def test_adjust_widget_falls_back_to_table_without_numeric_column() -> None:
+    widget = WidgetPlan(
+        title="Catégories",
+        chart_type="bar",
+        x_axis="product_category",
+        y_axis="revenue",
+        sql_query="SELECT product_category AS product_category FROM mart_ventes",
+    )
+    columns = ["product_category"]
+    records = [{"product_category": "books"}, {"product_category": "home"}]
+
+    x_axis, y_axis, chart_type = _adjust_widget(widget, columns, records)
+
+    assert x_axis == "product_category"
+    assert y_axis == ""
+    assert chart_type == "table"

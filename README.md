@@ -6,7 +6,7 @@ L’application comprend une API FastAPI, un modèle Ollama local et une base de
 
 | Mode | Base de données | Modèle Ollama | Données |
 |---|---|---|---|
-| Local sous Windows | SQLite | `qwen2.5:3b` | Datamart construit à partir des fichiers CSV Olist |
+| Local sous Windows | SQLite | `gemma4:12b` | Datamart construit à partir des fichiers CSV Olist |
 | Docker Compose | PostgreSQL | `qwen3.8:27b` | Six lignes de démonstration synthétiques `DEMO-*` |
 
 ## Prérequis
@@ -17,7 +17,7 @@ L’application comprend une API FastAPI, un modèle Ollama local et une base de
 - Python 3.12 ou plus récent.
 - Node.js 22 ou plus récent pour l’interface React/Vite.
 - Ollama installé et en cours d’exécution.
-- Le modèle Ollama `qwen2.5:3b`.
+- Le modèle Ollama `gemma4:12b`.
 - Les sept fichiers CSV Olist décrits à l’étape 3 ci-dessous. Ils ne sont pas inclus dans ce dépôt.
 
 PostgreSQL et Docker ne sont pas nécessaires pour ce mode.
@@ -28,7 +28,7 @@ PostgreSQL et Docker ne sont pas nécessaires pour ce mode.
 - Une connexion Internet pour construire les images et télécharger le modèle.
 - Le modèle `qwen3.8:27b`, téléchargé dans le conteneur Ollama.
 
-Le modèle Docker est volumineux (environ 18 Go pour la variante standard) et nécessite de la mémoire supplémentaire pour l’inférence. La consommation dépend de la machine, de la quantification et du contexte utilisé. Sur une machine aux ressources limitées, privilégiez le mode local avec `qwen2.5:3b`.
+Le modèle Docker est volumineux (environ 18 Go pour la variante standard) et nécessite de la mémoire supplémentaire pour l’inférence. La consommation dépend de la machine, de la quantification et du contexte utilisé. Sur une machine aux ressources limitées, privilégiez le mode local avec `gemma4:12b`.
 
 ## Démarrage local sous Windows
 
@@ -49,11 +49,11 @@ py -3.12 -m venv .venv
 Assurez-vous que l’application Ollama fonctionne, puis téléchargez le modèle :
 
 ```powershell
-ollama pull qwen2.5:3b
+ollama pull gemma4:12b
 ollama list
 ```
 
-Vérifiez que `qwen2.5:3b` apparaît dans la liste.
+Vérifiez que `gemma4:12b` apparaît dans la liste.
 
 ### 3. Préparer les données locales
 
@@ -85,7 +85,7 @@ Dans la première fenêtre PowerShell :
 $env:DATABASE_URL = "sqlite://"
 $env:LOCAL_MART_PATH = "$PWD\data\olist_mart.sqlite3"
 $env:OLLAMA_URL = "http://localhost:11434"
-$env:OLLAMA_MODEL = "qwen2.5:3b"
+$env:OLLAMA_MODEL = "gemma4:12b"
 $env:OLLAMA_NUM_CTX = "4096"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```

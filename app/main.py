@@ -5,7 +5,6 @@ import logging
 import os
 import re
 import time
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +18,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, URL
 from sqlalchemy.pool import NullPool
 
-from app.local_data import DEFAULT_MART_PATH, create_readonly_local_engine, render_validated_sql
+from app.database import execute_readonly_sql, get_engine, get_table_columns
+from app.local_data import DEFAULT_MART_PATH, render_validated_sql
 from app.conversation_store import ConversationNotFoundError, ConversationStore
 from app.validator import SQLValidationError, validate_and_limit_sql
 
@@ -36,8 +36,9 @@ LOCAL_CONVERSATION_PATH = Path(
     os.getenv("LOCAL_CONVERSATION_PATH", LOCAL_MART_PATH.with_name("conversations.sqlite3"))
 )
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma4:12b")
 OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "8192"))
+OLLAMA_TIMEOUT = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "240"))
 MAX_ROWS = int(os.getenv("MAX_ROWS", "200"))
 QUERY_TIMEOUT_MS = int(os.getenv("QUERY_TIMEOUT_MS", "5000"))
 CONVERSATION_DATABASE_URL = os.getenv("CONVERSATION_DATABASE_URL")
@@ -50,14 +51,13 @@ CORS_ORIGINS = [
     if origin.strip()
 ]
 
+engine: Engine = get_engine()
 if LOCAL_DATA_MODE:
-    engine: Engine = create_readonly_local_engine(LOCAL_MART_PATH)
     conversation_engine: Engine = create_engine(
         URL.create("sqlite+pysqlite", database=str(LOCAL_CONVERSATION_PATH)),
         poolclass=NullPool,
     )
 else:
-    engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_size=5, max_overflow=0)
     conversation_engine = (
         create_engine(CONVERSATION_DATABASE_URL, pool_pre_ping=True, pool_size=2, max_overflow=0)
         if CONVERSATION_DATABASE_URL
@@ -78,19 +78,29 @@ class AskRequest(BaseModel):
     question: str = Field(min_length=3, max_length=1000)
 
 
-class AskResponse(BaseModel):
-    status: str
-    sql: str | None = None
-    columns: list[str] = []
-    rows: list[dict[str, Any]] = []
-    truncated: bool = False
-    explanation: str | None = None
-    chart_hint: dict[str, Any] | None = None
-    assumptions: list[str] = []
-    duration_ms: int
-    model: str
-    conversation_id: str | None = None
-    message_id: str | None = None
+class WidgetPlan(BaseModel):
+    title: str | None = None
+    chart_type: str | None = None
+    x_axis: str | None = None
+    y_axis: str | None = None
+    sql_query: str | None = None
+
+
+class WidgetOutput(BaseModel):
+    id: str
+    title: str
+    chart_type: str
+    x_axis: str
+    y_axis: str
+    columns: list[str]
+    sql_query: str
+    data: list[dict[str, Any]] = []
+    error: str | None = None
+
+
+class DashboardResponse(BaseModel):
+    summary: str
+    widgets: list[WidgetOutput]
 
 
 class CreateConversationRequest(BaseModel):
@@ -109,16 +119,6 @@ class ConversationDetail(ConversationSummary):
     messages: list[dict[str, Any]] = []
 
 
-MODEL_CONTRACT = {
-    "type": "object",
-    "properties": {
-        "status": {"type": "string", "enum": ["ok", "needs_clarification", "out_of_scope"]},
-        "sql": {"type": ["string", "null"]},
-        "assumptions": {"type": "array", "items": {"type": "string"}},
-        "clarification_question": {"type": ["string", "null"]},
-    },
-    "required": ["status", "sql", "assumptions", "clarification_question"],
-}
 
 SQL_DIALECT = "SQLite" if LOCAL_DATA_MODE else "PostgreSQL"
 SQLGLOT_DIALECT = "sqlite" if LOCAL_DATA_MODE else "postgres"
@@ -130,20 +130,44 @@ DATE_GUIDANCE = (
     if LOCAL_DATA_MODE
     else ""
 )
-SYSTEM_PROMPT = f"""Tu es un générateur Text-to-SQL {SQL_DIALECT} pour un assistant BI de démonstration.
-Réponds uniquement avec le JSON conforme au schéma fourni. N'exécute jamais d'action.
-Le seul objet interrogeable est {TABLE_REFERENCE} avec les colonnes:
-order_id (texte), order_date ({ORDER_DATE_TYPE}), customer_state (texte), product_category (texte),
-seller_state (texte), order_status (texte), price (numérique), freight_value (numérique),
-review_score (numérique nullable), delivery_days (entier nullable).
-Définitions: chiffre d'affaires des articles = SUM(price); frais de port = SUM(freight_value);
-nombre de commandes = COUNT(DISTINCT order_id); délai moyen = AVG(delivery_days);
-note moyenne = AVG(review_score).
-Une ligne représente un article de commande. Ne joins pas de tables supplémentaires.
-Réponds à toute question qui peut être traduite en une requête SELECT unique sur cet objet.
-Si la question ne peut pas être interprétée avec les colonnes disponibles, demande une précision.
-{DATE_GUIDANCE}
-Le champ sql doit contenir une seule requête SELECT {SQL_DIALECT}. Ne réponds pas avec des blocs Markdown.
+def build_schema_prompt() -> str:
+    try:
+        columns = get_table_columns()
+    except Exception:
+        columns = [
+            "order_id",
+            "order_date",
+            "customer_state",
+            "product_category",
+            "seller_state",
+            "order_status",
+            "price",
+            "freight_value",
+            "review_score",
+            "delivery_days",
+        ]
+    col_list = ", ".join(columns)
+    return f"""Tu es un générateur Text-to-SQL {SQL_DIALECT} pour un assistant BI de démonstration.
+Réponds uniquement avec le JSON conforme au nouveau contrat.
+L'objet doit contenir:
+{{
+  "summary": "Une phrase courte résumant la réponse",
+  "widgets": [
+    {{
+      "title": "Titre court du graphique",
+      "chart_type": "bar | line | pie | scatter | kpi | table",
+      "x_axis": "nom_colonne_x",
+      "y_axis": "nom_colonne_y",
+      "sql_query": "SELECT ..."
+    }}
+  ]
+}}
+Règles:
+- 1 widget pour une question simple, 2 à 3 widgets maximum si la question demande un dashboard ou une vue d'ensemble.
+- Chaque sql_query doit être une seule requête SELECT simple avec des alias explicites (AS nom_colonne) correspondant exactement à x_axis et y_axis.
+- Utilise uniquement les colonnes et fonctions autorisées.
+- Pour lister des valeurs distinctes, utilise SELECT DISTINCT.
+- Le seul objet interrogeable est {TABLE_REFERENCE} avec les colonnes: {col_list}.
 """
 
 
@@ -154,17 +178,17 @@ def extract_json(payload: dict[str, Any]) -> dict[str, Any]:
     except json.JSONDecodeError:
         match = re.search(r"\{.*\}", content, flags=re.DOTALL)
         if not match:
-            raise ValueError("Le modèle n'a pas renvoyé un objet JSON valide.")
+            raise ValueError("Le modÃ¨le n'a pas renvoyÃ© un objet JSON valide.")
         result = json.loads(match.group(0))
     if not isinstance(result, dict):
-        raise ValueError("La réponse du modèle n'est pas un objet JSON.")
+        raise ValueError("La rÃ©ponse du modÃ¨le n'est pas un objet JSON.")
     return result
 
 
 def build_model_messages(
     question: str, history: list[dict[str, str]] | None = None
 ) -> list[dict[str, str]]:
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages = [{"role": "system", "content": build_schema_prompt()}]
     for item in (history or [])[-20:]:
         if item.get("role") in {"user", "assistant"} and item.get("content"):
             messages.append({"role": item["role"], "content": item["content"]})
@@ -176,75 +200,89 @@ async def generate_sql(question: str, history: list[dict[str, str]] | None = Non
     request = {
         "model": OLLAMA_MODEL,
         "messages": build_model_messages(question, history),
-        "format": MODEL_CONTRACT,
+        "format": "json",
         "stream": False,
         "think": False,
         "options": {"temperature": 0, "num_predict": 700, "num_ctx": OLLAMA_NUM_CTX},
     }
-    async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=5.0)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(OLLAMA_TIMEOUT, connect=5.0)) as client:
         response = await client.post(f"{OLLAMA_URL.rstrip('/')}/api/chat", json=request)
         response.raise_for_status()
     return extract_json(response.json())
 
 
-def run_readonly_query(sql: str) -> tuple[list[str], list[dict[str, Any]], bool]:
-    with engine.connect() as connection:
-        transaction = connection.begin()
-        try:
-            if engine.dialect.name == "postgresql":
-                connection.execute(text("SET TRANSACTION READ ONLY"))
-                connection.execute(text(f"SET LOCAL statement_timeout = '{QUERY_TIMEOUT_MS}ms'"))
-            result = connection.execute(text(sql))
-            columns = list(result.keys())
-            rows = [dict(row._mapping) for row in result.fetchmany(MAX_ROWS + 1)]
-            truncated = len(rows) > MAX_ROWS
-            if truncated:
-                rows = rows[:MAX_ROWS]
-            transaction.commit()
-            return columns, rows, truncated
-        except Exception:
-            transaction.rollback()
-            raise
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def build_chart_hint(columns: list[str], rows: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Suggest a lightweight visualization from the tabular result shape."""
-    if not rows or not columns:
-        return None
+def _first_text_column(columns: list[str], records: list[dict[str, Any]]) -> str | None:
+    for column in columns:
+        if any(isinstance(record.get(column), str) for record in records):
+            return column
+    return columns[0] if columns else None
 
-    numeric_types = (Decimal, float, int)
-    numeric_columns = [
-        column
-        for column in columns
-        if any(
-            isinstance(row.get(column), numeric_types)
-            and not isinstance(row.get(column), bool)
-            for row in rows
-        )
-    ]
-    dimensions = [column for column in columns if column not in numeric_columns]
 
-    if len(rows) == 1 and len(numeric_columns) == 1:
-        return {
-            "type": "kpi",
-            "value": numeric_columns[0],
-            "reason": "Une valeur agrégée unique peut être présentée comme un indicateur clé.",
-        }
-    if dimensions and numeric_columns:
-        return {
-            "type": "bar",
-            "x": dimensions[0],
-            "y": numeric_columns[:3],
-            "reason": "Une dimension et une ou plusieurs mesures numériques sont disponibles.",
-        }
-    if numeric_columns:
-        return {
-            "type": "line",
-            "x": columns[0],
-            "y": numeric_columns[:3],
-            "reason": "Les résultats contiennent des mesures numériques ordonnées.",
-        }
+def _first_numeric_column(columns: list[str], records: list[dict[str, Any]]) -> str | None:
+    for column in columns:
+        if any(_is_number(record.get(column)) for record in records):
+            return column
     return None
+
+
+def _adjust_widget(
+    plan: WidgetPlan,
+    columns: list[str],
+    records: list[dict[str, Any]],
+) -> tuple[str, str, str]:
+    x_axis = plan.x_axis if plan.x_axis in columns else _first_text_column(columns, records)
+    y_axis = plan.y_axis if plan.y_axis in columns else _first_numeric_column(columns, records)
+    if x_axis is None:
+        x_axis = columns[0] if columns else ""
+    if y_axis is None:
+        y_axis = ""
+
+    numeric_columns = [c for c in columns if any(_is_number(r.get(c)) for r in records)]
+    text_columns = [c for c in columns if c not in numeric_columns]
+    chart_type = plan.chart_type if plan.chart_type in {"bar", "line", "pie", "scatter", "kpi", "table"} else "table"
+
+    if len(records) == 1 and len(numeric_columns) == 1:
+        chart_type = "kpi"
+    elif not numeric_columns or len(text_columns) > 2:
+        chart_type = "table"
+
+    return x_axis, y_axis, chart_type
+
+
+def _process_widget(plan: WidgetPlan, index: int) -> WidgetOutput:
+    sql_query = plan.sql_query or ""
+    output = WidgetOutput(
+        id=f"w-{index}",
+        title=plan.title or "Résultat",
+        chart_type=plan.chart_type or "table",
+        x_axis=plan.x_axis or "",
+        y_axis=plan.y_axis or "",
+        columns=[],
+        sql_query=sql_query,
+        data=[],
+        error=None,
+    )
+    try:
+        safe_sql = validate_and_limit_sql(
+            sql_query,
+            max_rows=MAX_ROWS,
+            source_dialect=SQLGLOT_DIALECT,
+        )
+        safe_sql = render_validated_sql(safe_sql, engine.dialect.name)
+        columns, records, _ = execute_readonly_sql(safe_sql, max_rows=MAX_ROWS)
+        x_axis, y_axis, chart_type = _adjust_widget(plan, columns, records)
+        output.columns = columns
+        output.data = records
+        output.x_axis = x_axis
+        output.y_axis = y_axis
+        output.chart_type = chart_type
+    except Exception as exc:
+        output.error = str(exc)
+    return output
 
 
 def check_ollama_model() -> tuple[bool, bool]:
@@ -280,7 +318,7 @@ def health() -> dict[str, Any]:
     }
 
 
-async def answer_question(question: str, history: list[dict[str, str]] | None = None) -> AskResponse:
+async def answer_question(question: str, history: list[dict[str, str]] | None = None) -> DashboardResponse:
     started = time.perf_counter()
     try:
         generated = (
@@ -295,51 +333,45 @@ async def answer_question(question: str, history: list[dict[str, str]] | None = 
         raise HTTPException(status_code=502, detail="Réponse structurée invalide du modèle.") from exc
 
     status = generated.get("status")
-    assumptions = generated.get("assumptions") or []
-    if status != "ok":
-        elapsed = int((time.perf_counter() - started) * 1000)
-        return AskResponse(
-            status=status if status in {"needs_clarification", "out_of_scope"} else "out_of_scope",
-            explanation=generated.get("clarification_question") or "La demande nécessite une précision ou est hors périmètre.",
-            assumptions=assumptions,
-            duration_ms=elapsed,
-            model=OLLAMA_MODEL,
+    if status not in (None, "ok"):
+        return DashboardResponse(
+            summary=generated.get("clarification_question") or "La demande nécessite une précision ou est hors périmètre.",
+            widgets=[],
         )
 
-    sql = generated.get("sql")
-    if not isinstance(sql, str) or not sql.strip():
-        raise HTTPException(status_code=502, detail="Le modèle n'a pas fourni de requête SQL.")
-    try:
-        safe_sql = validate_and_limit_sql(
-            sql,
-            max_rows=MAX_ROWS,
-            source_dialect=SQLGLOT_DIALECT,
+    plans = generated.get("widgets")
+    if not isinstance(plans, list) or not plans:
+        return DashboardResponse(
+            summary=generated.get("summary") or "Aucun résultat à afficher.",
+            widgets=[],
         )
-        safe_sql = render_validated_sql(safe_sql, engine.dialect.name)
-        columns, rows, truncated = run_readonly_query(safe_sql)
-    except SQLValidationError as exc:
-        logger.info("Generated SQL rejected: %s", exc)
-        raise HTTPException(status_code=400, detail=f"Requête bloquée par le validateur : {exc}") from exc
-    except Exception as exc:
-        logger.exception("SQL execution failed")
-        raise HTTPException(status_code=422, detail="La requête validée n'a pas pu être exécutée.") from exc
+
+    widgets: list[WidgetOutput] = []
+    for index, raw_plan in enumerate(plans[:3], start=1):
+        try:
+            plan = WidgetPlan.model_validate(raw_plan)
+        except Exception as exc:
+            widgets.append(
+                WidgetOutput(
+                    id=f"w-{index}",
+                    title="Widget invalide",
+                    chart_type="table",
+                    x_axis="",
+                    y_axis="",
+                    columns=[],
+                    sql_query="",
+                    data=[],
+                    error=str(exc),
+                )
+            )
+            continue
+        widgets.append(_process_widget(plan, index))
 
     elapsed = int((time.perf_counter() - started) * 1000)
-    source = "le datamart local importé depuis les CSV Olist" if LOCAL_DATA_MODE else "mart.mart_ventes"
-    explanation = f"Résultat calculé depuis {source}."
-    if not rows:
-        explanation += " Aucun résultat ne correspond aux filtres."
-    return AskResponse(
-        status="ok",
-        sql=safe_sql,
-        columns=columns,
-        rows=rows,
-        truncated=truncated,
-        explanation=explanation,
-        chart_hint=build_chart_hint(columns, rows),
-        assumptions=assumptions,
-        duration_ms=elapsed,
-        model=OLLAMA_MODEL,
+    logger.info("Dashboard generated in %s ms with %s widgets", elapsed, len(widgets))
+    return DashboardResponse(
+        summary=generated.get("summary") or "Réponse générée.",
+        widgets=widgets,
     )
 
 
@@ -347,13 +379,13 @@ def require_conversation_store() -> ConversationStore:
     if conversation_store is None:
         raise HTTPException(
             status_code=503,
-            detail="La persistance des conversations n'est pas configurée pour cette base PostgreSQL.",
+            detail="La persistance des conversations n'est pas configurÃ©e pour cette base PostgreSQL.",
         )
     return conversation_store
 
 
-@app.post("/api/ask", response_model=AskResponse)
-async def ask(request: AskRequest) -> AskResponse:
+@app.post("/api/ask", response_model=DashboardResponse)
+async def ask(request: AskRequest) -> DashboardResponse:
     return await answer_question(request.question.strip())
 
 
@@ -378,8 +410,8 @@ def get_conversation(conversation_id: str) -> ConversationDetail:
         raise HTTPException(status_code=404, detail="Conversation introuvable.") from exc
 
 
-@app.post("/api/conversations/{conversation_id}/ask", response_model=AskResponse)
-async def ask_in_conversation(conversation_id: str, request: AskRequest) -> AskResponse:
+@app.post("/api/conversations/{conversation_id}/ask", response_model=DashboardResponse)
+async def ask_in_conversation(conversation_id: str, request: AskRequest) -> DashboardResponse:
     store = require_conversation_store()
     question = request.question.strip()
     try:
@@ -390,11 +422,9 @@ async def ask_in_conversation(conversation_id: str, request: AskRequest) -> AskR
         assistant_message = store.add_message(
             conversation_id,
             "assistant",
-            response.explanation or response.status,
+            response.summary,
             payload=assistant_payload,
         )
-        response.conversation_id = conversation_id
-        response.message_id = assistant_message["id"]
         return response
     except ConversationNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Conversation introuvable.") from exc
